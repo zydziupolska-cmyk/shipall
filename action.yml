@@ -1,0 +1,42 @@
+name: shipall
+description: Ship one game build to Steam, itch.io and Xbox (plan, push to test branches, promote).
+author: Krystian Żydanowicz
+branding:
+  icon: package
+  color: green
+inputs:
+  command:
+    description: "plan, push, promote, status or doctor"
+    required: false
+    default: plan
+  release:
+    description: Version to ship (else SHIPALL_VERSION, else version in ship.yml)
+    required: false
+  only:
+    description: Comma-separated stores, e.g. steam,itch
+    required: false
+  config:
+    description: Path to ship.yml
+    required: false
+    default: ship.yml
+  shipall-version:
+    description: npm version of shipall to run
+    required: false
+    default: "0.1"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        IN_COMMAND: ${{ inputs.command }}
+        IN_RELEASE: ${{ inputs.release }}
+        IN_ONLY: ${{ inputs.only }}
+        IN_CONFIG: ${{ inputs.config }}
+        IN_VERSION: ${{ inputs.shipall-version }}
+      run: |
+        case "$IN_COMMAND" in plan|push|promote|status|doctor) ;; *) echo "::error::Unknown command '$IN_COMMAND'"; exit 2 ;; esac
+        args=("$IN_COMMAND" --config "$IN_CONFIG")
+        [ -n "$IN_RELEASE" ] && args+=(--release "$IN_RELEASE")
+        [ -n "$IN_ONLY" ] && args+=(--only "$IN_ONLY")
+        case "$IN_COMMAND" in push|promote) args+=(--yes) ;; esac
+        npx -y "shipall@$IN_VERSION" "${args[@]}"

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.zydziupolska-cmyk/shipall",
+  "description": "Ship one game build to Steam, itch.io and Xbox: plan, push to test branches, promote.",
+  "repository": {
+    "url": "https://github.com/zydziupolska-cmyk/shipall",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "shipall",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "SHIPALL_MCP_MODE",
+          "description": "read-only (default), push, or release",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "read-only"
+        },
+        {
+          "name": "STEAM_USERNAME",
+          "description": "Steam build account",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "STEAM_WEBAPI_KEY",
+          "description": "Steamworks publisher Web API key, for promote and status",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "BUTLER_API_KEY",
+          "description": "itch.io API key for butler",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

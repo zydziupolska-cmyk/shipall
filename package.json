@@ -1,0 +1,54 @@
+{
+  "name": "shipall",
+  "version": "0.1.0",
+  "description": "Ship one game build to Steam, itch.io and Xbox: plan, push to test branches, promote. CLI, GitHub Action and MCP server.",
+  "mcpName": "io.github.zydziupolska-cmyk/shipall",
+  "author": "Krystian Żydanowicz (https://dynomic.pro)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zydziupolska-cmyk/shipall.git"
+  },
+  "homepage": "https://github.com/zydziupolska-cmyk/shipall#readme",
+  "bugs": {
+    "url": "https://github.com/zydziupolska-cmyk/shipall/issues"
+  },
+  "keywords": [
+    "gamedev",
+    "steam",
+    "steampipe",
+    "itch.io",
+    "butler",
+    "xbox",
+    "playtest",
+    "release",
+    "ci",
+    "mcp"
+  ],
+  "type": "module",
+  "bin": {
+    "shipall": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test/shipall.test.mjs",
+    "prepublishOnly": "npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,336 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const cli = join(here, "..", "dist", "cli.js");
+const fake = (n) => join(here, "fakes", `${n}.mjs`);
+
+const FULL = (extra = "") => `
+game: Nod Arena
+version: 1.2.0
+builds:
+  windows: builds/windows
+  linux: builds/linux
+stores:
+  steam:
+    app_id: 1000
+    depots:
+      windows: 1001
+      linux: 1002
+    beta_branch: beta
+  itch:
+    project: dev/nod-arena
+    test_project: dev/nod-arena-beta
+  xbox:
+    store_id: 9N0000000000
+    build: windows
+    playtest:
+      audience_ids: ["1152921504606846976"]
+${extra}`;
+
+function project(yaml = FULL(), { builds = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "shipall-"));
+  writeFileSync(join(dir, "ship.yml"), yaml);
+  if (builds) {
+    for (const p of ["windows", "linux"]) {
+      mkdirSync(join(dir, "builds", p), { recursive: true });
+      writeFileSync(join(dir, "builds", p, "game.bin"), "x");
+    }
+  }
+  return dir;
+}
+
+let api;
+let apiUrl;
+let apiCalls = [];
+before(async () => {
+  api = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      apiCalls.push({ method: req.method, url: req.url, body: Object.fromEntries(new URLSearchParams(body)) });
+      if (req.url.startsWith("/ISteamApps/SetAppBuildLive")) {
+        const p = new URLSearchParams(body);
+        res.writeHead(p.get("steamid") ? 201 : 200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ response: { result: 1 } }));
+      } else if (req.url.startsWith("/ISteamApps/GetAppBuilds")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ response: { builds: { 12345678: { BuildID: 12345678, Description: "Nod Arena 1.2.0" } } } }));
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+  });
+  await new Promise((r) => api.listen(0, "127.0.0.1", r));
+  apiUrl = `http://127.0.0.1:${api.address().port}`;
+});
+after(() => api.close());
+
+function shipall(cwd, args, env = {}) {
+  const fakeLog = join(cwd, "calls.jsonl");
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [cli, ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        NO_COLOR: "1",
+        SHIPALL_STEAMCMD: fake("steamcmd"),
+        SHIPALL_BUTLER: fake("butler"),
+        SHIPALL_MAKEPKG: fake("makepkg"),
+        SHIPALL_XBOX: fake("xbox"),
+        SHIPALL_STEAM_API: apiUrl,
+        SHIPALL_XBOX_POLL_SECONDS: "0.01",
+        FAKE_LOG: fakeLog,
+        FAKE_XBOX_DB: join(cwd, "xbox-db.json"),
+        STEAM_USERNAME: "builder",
+        STEAM_WEBAPI_KEY: "",
+        STEAM_CONFIRM_STEAMID: "",
+        STEAM_PASSWORD: "",
+        ...env,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (c) => (stdout += c));
+    child.stderr.on("data", (c) => (stderr += c));
+    child.on("close", (code) => {
+      const calls = existsSync(fakeLog) ? readFileSync(fakeLog, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse) : [];
+      resolve({ code, stdout, stderr, calls, state: () => JSON.parse(readFileSync(join(cwd, ".shipall", "state.json"), "utf8")) });
+    });
+  });
+}
+
+test("init writes ship.yml once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "shipall-"));
+  assert.equal((await shipall(dir, ["init"])).code, 0);
+  assert.ok(existsSync(join(dir, "ship.yml")));
+  const again = await shipall(dir, ["init"]);
+  assert.equal(again.code, 2);
+});
+
+test("the sample config is valid", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "shipall-"));
+  await shipall(dir, ["init"]);
+  const r = await shipall(dir, ["plan", "--json"]);
+  assert.equal(r.code, 1, "problems because the sample build folders don't exist");
+  assert.ok(JSON.parse(r.stdout).some((s) => s.problems));
+});
+
+test("config errors are explained", async () => {
+  const dir = project(FULL().replace("beta_branch: beta", "beta_branch: default"));
+  const r = await shipall(dir, ["plan"]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /beta_branch can't be the default branch/);
+});
+
+test("plan shows every store and changes nothing", async () => {
+  const dir = project();
+  const r = await shipall(dir, ["plan", "--json"]);
+  assert.equal(r.code, 0, r.stderr);
+  const steps = JSON.parse(r.stdout);
+  assert.deepEqual(steps.map((s) => s.store), ["steam", "itch", "xbox"]);
+  assert.match(steps[0].action, /branch 'beta'/);
+  assert.equal(r.calls.length, 0);
+});
+
+test("plan reports missing builds", async () => {
+  const dir = project(FULL(), { builds: false });
+  const r = await shipall(dir, ["plan"]);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /doesn't exist/);
+});
+
+test("push refuses without --yes when there's no terminal", async () => {
+  const dir = project();
+  const r = await shipall(dir, ["push"]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /--yes/);
+  assert.equal(r.calls.length, 0);
+});
+
+test("push uploads to every test target", async () => {
+  const dir = project();
+  const r = await shipall(dir, ["push", "--yes", "--json"]);
+  assert.equal(r.code, 0, r.stderr);
+  const outcomes = JSON.parse(r.stdout);
+  assert.ok(outcomes.every((o) => o.ok), JSON.stringify(outcomes));
+
+  // Steam: one app build with both depots, live on beta.
+  const vdf = readFileSync(join(dir, ".shipall", "steam", "app_build_1000.vdf"), "utf8");
+  assert.match(vdf, /"AppID" "1000"/);
+  assert.match(vdf, /"SetLive" "beta"/);
+  assert.match(vdf, /"1001"[\s\S]*"LocalPath" "builds\/windows\/\*"/);
+  assert.match(vdf, /"1002"[\s\S]*"LocalPath" "builds\/linux\/\*"/);
+  const steamCall = r.calls.find((c) => c.tool === "steamcmd" && c.argv.includes("+run_app_build"));
+  assert.deepEqual(steamCall.argv.slice(0, 2), ["+login", "builder"]);
+
+  // itch: test page only.
+  const pushes = r.calls.filter((c) => c.tool === "butler" && c.argv[0] === "push").map((c) => c.argv[2]);
+  assert.deepEqual(pushes, ["dev/nod-arena-beta:windows", "dev/nod-arena-beta:linux"]);
+  assert.ok(r.calls.find((c) => c.tool === "butler").argv.includes("1.2.0"));
+
+  // Xbox: upload, wait, create, publish.
+  const mk = r.calls.find((c) => c.tool === "makepkg");
+  assert.deepEqual(mk.argv.slice(0, 1), ["upload"]);
+  for (const f of ["/msixvc2", "/pc", "/storeid", "9N0000000000", "/branch", "Main"]) assert.ok(mk.argv.includes(f), f);
+  const create = r.calls.find((c) => c.tool === "xbox" && c.argv[1] === "create");
+  assert.ok(create.argv.includes("--pc-package-id") && create.argv.includes("pkg-1"));
+  assert.ok(create.argv.includes("--audience-id"));
+  assert.ok(create.argv.includes("Nod Arena 1.2.0"));
+
+  const state = r.state().releases["1.2.0"];
+  assert.equal(state.steam.buildId, "12345678");
+  assert.equal(state.xbox.packageId, "pkg-1");
+  assert.equal(state.xbox.playtestId, "pt-1");
+  assert.equal(state.xbox.playtestStatus, "Live");
+});
+
+test("push again reuses the Xbox package and playtest", async () => {
+  const dir = project();
+  await shipall(dir, ["push", "--yes", "--only", "xbox"]);
+  const r = await shipall(dir, ["push", "--yes", "--only", "xbox"]);
+  assert.equal(r.code, 0, r.stderr);
+  const makepkgCalls = r.calls.filter((c) => c.tool === "makepkg");
+  const creates = r.calls.filter((c) => c.tool === "xbox" && c.argv[1] === "create");
+  assert.equal(makepkgCalls.length, 1);
+  assert.equal(creates.length, 1);
+});
+
+test("--only limits the stores", async () => {
+  const dir = project();
+  const r = await shipall(dir, ["push", "--yes", "--only", "steam"]);
+  assert.equal(r.code, 0);
+  assert.ok(r.calls.every((c) => c.tool === "steamcmd"));
+  assert.equal((await shipall(dir, ["plan", "--only", "epic"])).code, 2);
+});
+
+test("promote without a Web API key tells you what to do", async () => {
+  const dir = project();
+  await shipall(dir, ["push", "--yes", "--only", "steam"]);
+  const r = await shipall(dir, ["promote", "--yes", "--only", "steam", "--json"]);
+  assert.equal(r.code, 0);
+  const [o] = JSON.parse(r.stdout);
+  assert.match(o.next, /set build 12345678 live on the default branch/);
+});
+
+test("promote sets Steam live through the Web API and releases itch", async () => {
+  const dir = project();
+  await shipall(dir, ["push", "--yes"]);
+  apiCalls = [];
+  const r = await shipall(dir, ["promote", "--yes", "--json"], { STEAM_WEBAPI_KEY: "secret-key", STEAM_CONFIRM_STEAMID: "7656119" });
+  assert.equal(r.code, 0, r.stderr);
+  const call = apiCalls.find((c) => c.url.startsWith("/ISteamApps/SetAppBuildLive/v2/"));
+  assert.equal(call.method, "POST");
+  assert.equal(call.body.betakey, "public");
+  assert.equal(call.body.buildid, "12345678");
+  assert.equal(call.body.steamid, "7656119");
+  const outcomes = JSON.parse(r.stdout);
+  assert.match(outcomes.find((o) => o.store === "steam").next, /Steam Mobile/);
+  const pushes = r.calls.filter((c) => c.tool === "butler" && c.argv[0] === "push").map((c) => c.argv[2]);
+  assert.deepEqual(pushes.slice(-2), ["dev/nod-arena:windows", "dev/nod-arena:linux"]);
+  assert.match(outcomes.find((o) => o.store === "xbox").summary, /Skipped/);
+  assert.ok(!r.stderr.includes("secret-key"), "the key is never printed");
+});
+
+test("promote before push is refused per store", async () => {
+  const dir = project();
+  const r = await shipall(dir, ["plan", "promote", "--only", "steam", "--json"]);
+  assert.match(JSON.parse(r.stdout)[0].skip, /run push first/);
+});
+
+test("itch without a test page is skipped on push", async () => {
+  const dir = project(FULL().replace("    test_project: dev/nod-arena-beta\n", ""));
+  const r = await shipall(dir, ["push", "--yes", "--only", "itch", "--json"]);
+  assert.equal(r.code, 0);
+  assert.equal(r.calls.length, 0);
+  assert.match(r.stderr, /no private beta/);
+});
+
+test("Steam Guard failure explains the fix and hides the password", async () => {
+  const dir = project();
+  const r = await shipall(dir, ["push", "--yes", "--only", "steam"], { FAKE_STEAM_FAIL: "guard", STEAM_PASSWORD: "hunter22" });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /Log in once interactively/);
+  assert.ok(!r.stderr.includes("hunter22"));
+  assert.match(r.stderr, /\+login builder \*\*\*/);
+});
+
+test("a failed itch channel reports an unknown outcome", async () => {
+  const dir = project();
+  const r = await shipall(dir, ["push", "--yes", "--only", "itch"], { FAKE_BUTLER_FAIL_CHANNEL: "linux" });
+  assert.equal(r.code, 3);
+  assert.match(r.stderr, /butler status/);
+});
+
+test("a rejected Xbox package stops before the playtest", async () => {
+  const dir = project();
+  const r = await shipall(dir, ["push", "--yes", "--only", "xbox"], { FAKE_XBOX_REJECT: "1" });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /Missing MicrosoftGame.config/);
+  assert.ok(!r.calls.some((c) => c.tool === "xbox" && c.argv[1] === "create"));
+});
+
+test("an unknown playtest outcome exits 3", async () => {
+  const dir = project();
+  const r = await shipall(dir, ["push", "--yes", "--only", "xbox"], { FAKE_XBOX_CREATE_EXIT: "3" });
+  assert.equal(r.code, 3);
+  assert.match(r.stderr, /couldn't tell whether the playtest was created/);
+});
+
+test("status combines local state and the stores", async () => {
+  const dir = project();
+  await shipall(dir, ["push", "--yes"]);
+  const r = await shipall(dir, ["status", "--json"], { STEAM_WEBAPI_KEY: "k" });
+  const s = JSON.parse(r.stdout);
+  assert.equal(s.steam.release.buildId, "12345678");
+  assert.ok(s.steam.remote.response);
+  assert.equal(s.xbox.playtests[0].status, "Live");
+  assert.match(s.itch["dev/nod-arena"], /CHANNEL/);
+});
+
+test("doctor checks tools and folders", async () => {
+  const dir = project();
+  const r = await shipall(dir, ["doctor", "--json"]);
+  assert.equal(r.code, 0, r.stderr);
+  const d = JSON.parse(r.stdout);
+  assert.ok(d.steam.every((c) => c.ok));
+  assert.ok(d.xbox.some((c) => /signed in/.test(c.message)));
+  const missing = await shipall(dir, ["doctor"], { SHIPALL_BUTLER: "/nonexistent/butler" });
+  assert.equal(missing.code, 1);
+});
+
+test("MCP server: read-only by default, push and promote by mode", async () => {
+  const dir = project();
+  const connect = async (mode) => {
+    const t = new StdioClientTransport({
+      command: process.execPath,
+      args: [cli, "mcp"],
+      cwd: dir,
+      env: { ...process.env, SHIPALL_MCP_MODE: mode },
+      stderr: "ignore",
+    });
+    const c = new Client({ name: "t", version: "0" });
+    await c.connect(t);
+    return c;
+  };
+  const ro = await connect("read-only");
+  assert.deepEqual((await ro.listTools()).tools.map((t) => t.name).sort(), ["shipall_doctor", "shipall_plan", "shipall_status"]);
+  const plan = await ro.callTool({ name: "shipall_plan", arguments: { stage: "push" } });
+  assert.equal(JSON.parse(plan.content[0].text).steps.length, 3);
+  await ro.close();
+  const rel = await connect("release");
+  const tools = (await rel.listTools()).tools;
+  assert.equal(tools.length, 5);
+  assert.equal(tools.find((t) => t.name === "shipall_promote").annotations.destructiveHint, true);
+  await rel.close();
+});

@@ -1,0 +1,141 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { parse } from "yaml";
+import { z } from "zod";
+
+const PLATFORMS = ["windows", "linux", "macos"] as const;
+export type Platform = (typeof PLATFORMS)[number];
+
+const steamSchema = z.object({
+  app_id: z.coerce.number().int().positive(),
+  depots: z.partialRecord(z.enum(PLATFORMS), z.coerce.number().int().positive()),
+  beta_branch: z
+    .string()
+    .min(1)
+    .refine((b) => !["default", "public"].includes(b.toLowerCase()), {
+      message: "beta_branch can't be the default branch: Steam doesn't allow setting it live on upload. Use `shipall promote`.",
+    }),
+  username_env: z.string().default("STEAM_USERNAME"),
+  password_env: z.string().default("STEAM_PASSWORD"),
+  webapi_key_env: z.string().default("STEAM_WEBAPI_KEY"),
+  confirm_steamid_env: z.string().default("STEAM_CONFIRM_STEAMID"),
+});
+
+const itchSchema = z.object({
+  project: z.string().regex(/^[^/\s]+\/[^/\s]+$/, "Use user/game"),
+  test_project: z.string().regex(/^[^/\s]+\/[^/\s]+$/, "Use user/game").optional(),
+  channels: z.partialRecord(z.enum(PLATFORMS), z.string().min(1)).optional(),
+});
+
+const xboxSchema = z
+  .object({
+    store_id: z.string().min(1),
+    build: z.enum(PLATFORMS).optional(),
+    package: z.string().optional(),
+    branch: z.string().default("Main"),
+    auth: z.enum(["browser", "environment"]).default("browser"),
+    playtest: z
+      .object({
+        name: z.string().default("{game} {version}"),
+        duration: z.string().default("2w"),
+        audience_ids: z.array(z.string()).default([]),
+        publish: z.boolean().default(true),
+      })
+      .default({ name: "{game} {version}", duration: "2w", audience_ids: [], publish: true }),
+    wait_minutes: z.number().positive().default(60),
+  })
+  .refine((x) => Boolean(x.build) !== Boolean(x.package), {
+    message: "Set exactly one of xbox.build (a folder from builds, packaged as MSIXVC2 for PC) or xbox.package (a prebuilt package).",
+  })
+  .refine((x) => !x.build || x.build === "windows", {
+    message: "xbox.build must be the windows build: makepkg packages loose files only for PC.",
+  });
+
+export const configSchema = z.object({
+  game: z.string().min(1),
+  version: z.string().optional(),
+  builds: z.partialRecord(z.enum(PLATFORMS), z.string().min(1)),
+  stores: z
+    .object({ steam: steamSchema.optional(), itch: itchSchema.optional(), xbox: xboxSchema.optional() })
+    .refine((s) => s.steam || s.itch || s.xbox, { message: "Configure at least one store." }),
+});
+
+export type Config = z.infer<typeof configSchema>;
+export type SteamConfig = z.infer<typeof steamSchema>;
+export type ItchConfig = z.infer<typeof itchSchema>;
+export type XboxConfig = z.infer<typeof xboxSchema>;
+
+export interface LoadedConfig {
+  config: Config;
+  file: string;
+  root: string;
+}
+
+export const DEFAULT_CONFIG_FILE = "ship.yml";
+
+export function loadConfig(file = DEFAULT_CONFIG_FILE, cwd = process.cwd()): LoadedConfig {
+  const path = isAbsolute(file) ? file : resolve(cwd, file);
+  if (!existsSync(path)) throw new UserError(`No ${file} here. Run \`shipall init\` to create one.`);
+  let raw: unknown;
+  try {
+    raw = parse(readFileSync(path, "utf8"));
+  } catch (e) {
+    throw new UserError(`${file} isn't valid YAML: ${(e as Error).message}`);
+  }
+  const result = configSchema.safeParse(raw);
+  if (!result.success) {
+    const lines = result.error.issues.map((i) => `  ${i.path.join(".") || "(root)"}: ${i.message}`);
+    throw new UserError(`${file} has problems:\n${lines.join("\n")}`);
+  }
+  const config = result.data;
+  const root = dirname(path);
+  checkReferences(config);
+  return { config, file: path, root };
+}
+
+function checkReferences(c: Config): void {
+  const missing = (p: string, where: string) => {
+    if (!(p in c.builds)) throw new UserError(`${where} refers to the ${p} build, but builds has no ${p} folder.`);
+  };
+  if (c.stores.steam) for (const p of Object.keys(c.stores.steam.depots)) missing(p, "stores.steam.depots");
+  if (c.stores.itch?.channels) for (const p of Object.keys(c.stores.itch.channels)) missing(p, "stores.itch.channels");
+  if (c.stores.xbox?.build) missing(c.stores.xbox.build, "stores.xbox.build");
+}
+
+/** An error to show the user without a stack trace. */
+export class UserError extends Error {}
+
+export const SAMPLE_CONFIG = `# shipall: one release, every store. Docs: https://github.com/zydziupolska-cmyk/shipall
+game: My Game
+version: 1.0.0            # or pass --release 1.0.0
+
+builds:                   # folders with your exported builds, relative to this file
+  windows: builds/windows
+  linux: builds/linux
+  # macos: builds/macos
+
+stores:
+  steam:
+    app_id: 1000
+    depots:
+      windows: 1001
+      linux: 1002
+    beta_branch: beta     # \`push\` sets the build live here; \`promote\` makes it the default
+    # Credentials come from environment variables:
+    #   STEAM_USERNAME (a build account; log in once with steamcmd so it's cached)
+    #   STEAM_WEBAPI_KEY and STEAM_CONFIRM_STEAMID, for promote and status
+
+  itch:
+    project: you/my-game
+    # test_project: you/my-game-beta   # a restricted page for \`push\`; without it, itch gets the build on \`promote\`
+    # Credentials: BUTLER_API_KEY
+
+  # xbox:
+  #   store_id: 9N0000000000
+  #   build: windows        # packaged as MSIXVC2 for PC by makepkg (or set package: path/to/prebuilt)
+  #   playtest:
+  #     name: "{game} {version}"
+  #     duration: 2w
+  #     audience_ids: []
+  #   # Needs makepkg (Xbox GDK) and the XBOX CLI, signed in with \`xbox auth login\`.
+`;
