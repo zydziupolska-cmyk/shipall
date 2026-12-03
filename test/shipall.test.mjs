@@ -75,6 +75,20 @@ before(async () => {
 });
 after(() => api.close());
 
+function env(cwd) {
+  return {
+    SHIPALL_STEAMCMD: fake("steamcmd"),
+    SHIPALL_BUTLER: fake("butler"),
+    SHIPALL_MAKEPKG: fake("makepkg"),
+    SHIPALL_XBOX: fake("xbox"),
+    SHIPALL_STEAM_API: apiUrl,
+    SHIPALL_XBOX_POLL_SECONDS: "0.01",
+    FAKE_LOG: join(cwd, "calls.jsonl"),
+    FAKE_XBOX_DB: join(cwd, "xbox-db.json"),
+    STEAM_USERNAME: "builder",
+  };
+}
+
 function shipall(cwd, args, env = {}) {
   const fakeLog = join(cwd, "calls.jsonl");
   return new Promise((resolve) => {
@@ -309,14 +323,14 @@ test("doctor checks tools and folders", async () => {
   assert.equal(missing.code, 1);
 });
 
-test("MCP server: read-only by default, push and promote by mode", async () => {
+test("MCP server: every tool is listed; push and promote are gated by mode", async () => {
   const dir = project();
-  const connect = async (mode) => {
+  const connect = async (mode, args = [cli, "mcp"]) => {
     const t = new StdioClientTransport({
       command: process.execPath,
-      args: [cli, "mcp"],
+      args,
       cwd: dir,
-      env: { ...process.env, SHIPALL_MCP_MODE: mode },
+      env: { ...process.env, ...env(dir), SHIPALL_MCP_MODE: mode },
       stderr: "ignore",
     });
     const c = new Client({ name: "t", version: "0" });
@@ -324,13 +338,40 @@ test("MCP server: read-only by default, push and promote by mode", async () => {
     return c;
   };
   const ro = await connect("read-only");
-  assert.deepEqual((await ro.listTools()).tools.map((t) => t.name).sort(), ["shipall_doctor", "shipall_plan", "shipall_status"]);
+  const names = (await ro.listTools()).tools.map((t) => t.name).sort();
+  assert.deepEqual(names, ["shipall_doctor", "shipall_init", "shipall_plan", "shipall_promote", "shipall_push", "shipall_status"]);
   const plan = await ro.callTool({ name: "shipall_plan", arguments: { stage: "push" } });
-  assert.equal(JSON.parse(plan.content[0].text).steps.length, 3);
+  const planBody = JSON.parse(plan.content[0].text);
+  assert.equal(planBody.steps.length, 3);
+  assert.equal(planBody.allowedInThisMode, false);
+  const push = await ro.callTool({ name: "shipall_push", arguments: { approved_plan: "push 1.2.0 to testers" } });
+  assert.equal(push.isError, true);
+  assert.match(JSON.parse(push.content[0].text).message, /SHIPALL_MCP_MODE=push/);
+  assert.ok(!existsSync(join(dir, ".shipall", "state.json")), "nothing ran");
+  const init = await ro.callTool({ name: "shipall_init", arguments: {} });
+  assert.equal(init.isError, true, "ship.yml exists, so init refuses");
   await ro.close();
-  const rel = await connect("release");
+
+  const pushMode = await connect("push");
+  const ok = await pushMode.callTool({ name: "shipall_push", arguments: { approved_plan: "push 1.2.0 to testers", only: ["steam"] } });
+  assert.equal(ok.isError, false, ok.content[0].text);
+  const promote = await pushMode.callTool({ name: "shipall_promote", arguments: { approved_plan: "release 1.2.0", only: ["steam"] } });
+  assert.match(JSON.parse(promote.content[0].text).message, /SHIPALL_MCP_MODE=release/);
+  await pushMode.close();
+
+  const rel = await connect("release", [join(here, "..", "dist", "mcp-bin.js")]);
   const tools = (await rel.listTools()).tools;
-  assert.equal(tools.length, 5);
   assert.equal(tools.find((t) => t.name === "shipall_promote").annotations.destructiveHint, true);
   await rel.close();
+});
+
+test("MCP init writes ship.yml in an empty folder", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "shipall-"));
+  const t = new StdioClientTransport({ command: process.execPath, args: [cli, "mcp"], cwd: dir, env: { ...process.env }, stderr: "ignore" });
+  const c = new Client({ name: "t", version: "0" });
+  await c.connect(t);
+  const r = await c.callTool({ name: "shipall_init", arguments: {} });
+  assert.equal(r.isError, false);
+  assert.ok(existsSync(join(dir, "ship.yml")));
+  await c.close();
 });

@@ -1,12 +1,16 @@
+import { existsSync, writeFileSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { loadConfig } from "./config.js";
+import { loadConfig, SAMPLE_CONFIG } from "./config.js";
 import { doctor, execute, exitCode, makeCtx, plan, resolveVersion, selectStores, status } from "./core.js";
 import type { Logger } from "./exec.js";
 import type { Stage } from "./types.js";
 
-type Mode = "read-only" | "push" | "release";
+export type Mode = "read-only" | "push" | "release";
+
+const VERSION = "0.1.1";
 
 function bufferLogger(): { log: Logger; lines: string[] } {
   const lines: string[] = [];
@@ -18,24 +22,36 @@ function bufferLogger(): { log: Logger; lines: string[] } {
 }
 
 const common = {
-  release: z.string().optional().describe("Version to ship. Defaults to SHIPALL_VERSION, then version: in ship.yml."),
-  only: z.array(z.enum(["steam", "itch", "xbox"])).optional().describe("Only these stores."),
+  release: z
+    .string()
+    .optional()
+    .describe("Release version, e.g. \"1.2.0\". Defaults to SHIPALL_VERSION, then the version in ship.yml."),
+  only: z
+    .array(z.enum(["steam", "itch", "xbox"]))
+    .optional()
+    .describe("Act on these stores only. Defaults to every store configured in ship.yml."),
 };
+
+/** Which modes allow a stage. */
+function allowed(stage: Stage, mode: Mode): boolean {
+  return stage === "push" ? mode !== "read-only" : mode === "release";
+}
 
 export function createMcpServer(configFile: string, mode: Mode): McpServer {
   const server = new McpServer(
-    { name: "shipall", version: "0.1.0" },
+    { name: "shipall", version: VERSION },
     {
       instructions: [
-        "shipall ships one game build to Steam, itch.io and Xbox, as configured in ship.yml.",
-        "Run shipall_doctor first, then shipall_plan. Show the user the plan before any push or promote and wait for their approval.",
-        "push uploads to test targets (Steam beta branch, itch test page, Xbox playtest). promote releases to players.",
-        `This server runs in '${mode}' mode` +
-          (mode === "read-only" ? ": only doctor, plan and status are available (set SHIPALL_MCP_MODE=push or release)." : "."),
+        "shipall releases one game build to Steam, itch.io and Xbox, as described in ship.yml in the working folder.",
+        "Release lifecycle: shipall_init (once) → shipall_doctor → shipall_plan → shipall_push (testers) → shipall_status → shipall_promote (players).",
+        "Always show the user the plan from shipall_plan and get their approval before shipall_push or shipall_promote.",
+        "To roll back, run shipall_promote with an earlier release version that was pushed before.",
+        `Mode: '${mode}'. push needs SHIPALL_MCP_MODE=push or release; promote needs release. In a lower mode those tools explain how to enable them and change nothing.`,
       ].join("\n"),
     },
   );
 
+  const configPath = isAbsolute(configFile) ? configFile : resolve(process.cwd(), configFile);
   const setup = (release?: string, only?: string[]) => {
     const loaded = loadConfig(configFile);
     const { log, lines } = bufferLogger();
@@ -49,8 +65,33 @@ export function createMcpServer(configFile: string, mode: Mode): McpServer {
   const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } as const;
 
   server.registerTool(
+    "shipall_init",
+    {
+      title: "Create ship.yml",
+      description:
+        "Creates a commented sample ship.yml in the working folder, to be filled in with the game's build folders and store IDs (Steam app and depots, itch.io project, Xbox Store ID). Use it once, when the project has no ship.yml yet. Refuses to overwrite an existing file. Returns the path and the next steps.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async () => {
+      if (existsSync(configPath)) return text({ created: false, path: configPath, message: "ship.yml already exists; edit it instead." }, true);
+      writeFileSync(configPath, SAMPLE_CONFIG);
+      return text({
+        created: true,
+        path: configPath,
+        next: "Ask the user for the build folders and store IDs, fill them in, then run shipall_doctor.",
+      });
+    },
+  );
+
+  server.registerTool(
     "shipall_doctor",
-    { title: "Check store tools and logins", description: "Checks that steamcmd, butler, makepkg and the xbox CLI are installed and signed in, and that build folders exist.", inputSchema: common, annotations: READ },
+    {
+      title: "Check tools, logins and builds",
+      description:
+        "Checks that each configured store can be used: steamcmd, butler, makepkg and the XBOX CLI are installed, the needed logins and environment variables are set, and the build folders exist and aren't empty. Changes nothing. Run it before the first push and whenever a push fails. Returns a list of checks per store, each with ok and a message saying how to fix it.",
+      inputSchema: common,
+      annotations: READ,
+    },
     async ({ release, only }) => {
       const { ctx, stores } = setup(release, only);
       return text(await doctor(ctx, stores));
@@ -61,54 +102,77 @@ export function createMcpServer(configFile: string, mode: Mode): McpServer {
     "shipall_plan",
     {
       title: "Plan a push or promote",
-      description: "Shows exactly what push or promote would do in each store, and any problem that would stop it. Changes nothing.",
-      inputSchema: { stage: z.enum(["push", "promote"]).default("push"), ...common },
+      description:
+        "Shows exactly what shipall_push (stage push) or shipall_promote (stage promote) would do in each store: which depots, channels and packages go where, which steps are skipped and why, and any problem that would stop a step. Changes nothing. Show the result to the user before pushing or promoting.",
+      inputSchema: {
+        stage: z.enum(["push", "promote"]).default("push").describe("push: upload to test targets. promote: release to players."),
+        ...common,
+      },
       annotations: { ...READ, openWorldHint: false },
     },
     async ({ stage, release, only }) => {
       const { ctx, stores } = setup(release, only);
-      return text({ version: ctx.version, stage, steps: plan(ctx, stage as Stage, stores) });
+      return text({ version: ctx.version, stage, steps: plan(ctx, stage as Stage, stores), allowedInThisMode: allowed(stage as Stage, mode) });
     },
   );
 
   server.registerTool(
     "shipall_status",
-    { title: "Release status", description: "What shipall did for the release, and what each store reports.", inputSchema: common, annotations: READ },
+    {
+      title: "Release status",
+      description:
+        "Reports what shipall did for a release (Steam build ID and branch, itch.io channels, Xbox package and playtest) and what each store reports now: Steam build history (with STEAM_WEBAPI_KEY), itch.io channel status, Xbox packages and playtests. Changes nothing. Use it after a push to see when processing is done, and before a promote.",
+      inputSchema: common,
+      annotations: READ,
+    },
     async ({ release, only }) => {
       const { ctx, stores } = setup(release, only);
       return text(await status(ctx, stores));
     },
   );
 
-  const stageTool = (stage: Stage, title: string, description: string) =>
+  const stageTool = (stage: Stage, title: string, description: string, enable: string) =>
     server.registerTool(
       `shipall_${stage}`,
       {
         title,
-        description: description + " Only after the user approved the plan from shipall_plan. Can take a long time (Xbox processing can take up to an hour).",
-        inputSchema: { ...common, approved_plan: z.string().min(10).describe("One sentence: what the user approved, for the record.") },
+        description,
+        inputSchema: {
+          ...common,
+          approved_plan: z.string().min(10).describe("One sentence: what the user approved from shipall_plan, kept in the log."),
+        },
         annotations: { readOnlyHint: false, destructiveHint: stage === "promote", idempotentHint: false, openWorldHint: true },
       },
       async ({ release, only, approved_plan }) => {
+        if (!allowed(stage, mode)) {
+          return text({ changed: false, disabled: true, mode, message: `${title} is disabled in '${mode}' mode. ${enable}` }, true);
+        }
         const { ctx, stores, lines } = setup(release, only);
         ctx.log.info(`approved: ${approved_plan}`);
         const outcomes = await execute(ctx, stage, stores);
         const code = exitCode(outcomes);
-        return text({ version: ctx.version, stage, outcomes, exitCode: code, log: lines.slice(-80) }, code !== 0);
+        return text({ version: ctx.version, stage, outcomes, exitCode: code, outcomeUnknown: code === 3, log: lines.slice(-80) }, code !== 0);
       },
     );
 
-  if (mode === "push" || mode === "release") {
-    stageTool("push", "Push to test targets", "Uploads the build to Steam's beta branch, itch's test page and an Xbox playtest.");
-  }
-  if (mode === "release") {
-    stageTool("promote", "Release to players", "Sets the pushed Steam build live on the default branch and pushes to itch's public page.");
-  }
+  stageTool(
+    "push",
+    "Push to testers",
+    "Uploads the release to every store's test target: Steam (steamcmd, build set live on the beta branch), itch.io (butler, test page, if configured) and Xbox (makepkg upload, waits for Partner Center to process it, creates and publishes a playtest). Testers get it; players don't. Re-running continues an interrupted push without a second Xbox package or playtest. Can take up to an hour on Xbox. Returns one outcome per store; outcomeUnknown means check the store with shipall_status before retrying.",
+    "The user can allow it by restarting the server with SHIPALL_MCP_MODE=push (or release).",
+  );
+  stageTool(
+    "promote",
+    "Release to players",
+    "Releases a pushed build to players: sets the same Steam build live on the default branch through the Steamworks Web API (Steam then asks for confirmation in the Steam Mobile app) and pushes the build to the public itch.io page. Xbox is skipped, because Xbox releases go through certification. To roll back, promote an earlier release version that was pushed before. Returns one outcome per store, with next steps the user must take.",
+    "The user can allow it by restarting the server with SHIPALL_MCP_MODE=release.",
+  );
+
   return server;
 }
 
 export async function startMcp(configFile: string): Promise<void> {
   const mode = (process.env.SHIPALL_MCP_MODE || "read-only") as Mode;
-  if (!["read-only", "push", "release"].includes(mode)) throw new Error(`SHIPALL_MCP_MODE must be read-only, push or release.`);
+  if (!["read-only", "push", "release"].includes(mode)) throw new Error("SHIPALL_MCP_MODE must be read-only, push or release.");
   await createMcpServer(configFile, mode).connect(new StdioServerTransport());
 }

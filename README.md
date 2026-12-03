@@ -122,12 +122,23 @@ Install the store tools in earlier steps. To let `promote` run in a later workfl
 ## AI agents (MCP)
 
 ```bash
-claude mcp add shipall -- npx -y shipall mcp                              # read-only: doctor, plan, status
+claude mcp add shipall -- npx -y shipall mcp                              # read-only (default)
 claude mcp add shipall -e SHIPALL_MCP_MODE=push -- npx -y shipall mcp     # + push to test targets
 claude mcp add shipall -e SHIPALL_MCP_MODE=release -- npx -y shipall mcp  # + promote
 ```
 
-Run it from the folder that has `ship.yml`. Agents are told to show you the plan and get your approval before a push or promote. `promote` is marked destructive, so your MCP client asks you before it runs.
+`npx -y -p shipall shipall-mcp` starts the same server, for clients that need a single command.
+
+| Tool | What it does | Mode needed |
+| --- | --- | --- |
+| `shipall_init` | Creates a sample `ship.yml` | any |
+| `shipall_doctor` | Checks tools, logins and build folders | any |
+| `shipall_plan` | Shows what push or promote would do | any |
+| `shipall_status` | What reached each store, and what the stores report | any |
+| `shipall_push` | Uploads to test targets | `push` or `release` |
+| `shipall_promote` | Releases to players; promote an earlier release to roll back | `release` |
+
+Run it from the folder that has `ship.yml`. Every tool is listed in every mode. In a lower mode, `shipall_push` and `shipall_promote` change nothing and say how to enable them. Agents are told to show you the plan and get your approval first. `promote` is marked destructive, so your MCP client asks you before it runs.
 
 For deeper Xbox work, such as Partner Center, XBOX services or PlayFab, pair it with [xbox-cli-mcp](https://github.com/zydziupolska-cmyk/xbox-cli-mcp).
 
