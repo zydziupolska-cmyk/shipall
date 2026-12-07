@@ -420,3 +420,15 @@ test("steam depots refuse web and android builds", async () => {
   assert.equal(r.code, 2);
   assert.match(r.stderr, /Steam depots take windows, linux or macos/);
 });
+
+test("itch: an unverified email is explained, and it's not an unknown outcome", async () => {
+  const dir = webProject();
+  const r = await shipall(dir, ["promote", "--yes", "--json"], { FAKE_BUTLER_FAIL: "email" });
+  assert.equal(r.code, 1, "refused before upload: a plain failure, not exit 3");
+  const [o] = JSON.parse(r.stdout);
+  assert.equal(o.ok, false);
+  assert.notEqual(o.unknown, true);
+  assert.match(o.summary, /verify your account's email/);
+  assert.match(o.summary, /Nothing was uploaded/);
+  assert.match(o.next, /Settings → Email addresses/);
+});

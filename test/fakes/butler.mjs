@@ -13,6 +13,13 @@ if (cmd === "version") {
     process.exit(1);
   }
   const channel = b.split(":")[1];
+  if (process.env.FAKE_BUTLER_FAIL === "email") {
+    // What itch.io answered on the first real push of Phase (December 2026).
+    console.log("• Authenticated successfully!");
+    console.log("• No previous build to compare against, pushing unconditionally");
+    console.log("creating build on remote server: itch.io API error (400): /wharf/builds: Please verify your account's email address before uploading a build");
+    process.exit(1);
+  }
   if (process.env.FAKE_BUTLER_FAIL_CHANNEL === channel) {
     console.error("network error: connection reset");
     process.exit(1);

@@ -25,7 +25,40 @@ function webHint(ctx: Ctx, project: string, done: string[]): string | undefined 
   return `First upload of the web build only: on itch.io open ${project} → Edit game, set "Kind of project" to HTML, tick "This file will be played in the browser" for the ${web} upload, set the embed size (e.g. 450×800 for a portrait game) and save.`;
 }
 
-async function pushTo(ctx: Ctx, project: string): Promise<{ ok: boolean; failed?: string; done: string[] }> {
+interface ButlerFailure {
+  reason: string;
+  hint?: string;
+  /** itch.io refused before anything was uploaded, so a retry is safe. */
+  beforeUpload: boolean;
+}
+
+/** Turns butler's output into the reason a push failed and what to do about it. */
+export function explainButlerError(output: string, project: string): ButlerFailure {
+  const lines = output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const errorLine = [...lines].reverse().find((l) => /error|failed|denied|not found|invalid/i.test(l)) ?? lines.at(-1) ?? "no output";
+  const reason = errorLine.replace(/^[•·*>\-\s]+/, "");
+  if (/verify your account'?s email/i.test(output)) {
+    return { reason, beforeUpload: true, hint: "Verify your itch.io email address (itch.io → Settings → Email addresses), then run the command again." };
+  }
+  if (/invalid api key|not logged in|please log in|unauthorized|\b401\b/i.test(output)) {
+    return { reason, beforeUpload: true, hint: "Log butler in with `butler login`, or set BUTLER_API_KEY in CI." };
+  }
+  if (/game not found|could not find game|invalid game|\b404\b/i.test(output)) {
+    return { reason, beforeUpload: true, hint: `Check stores.itch.project in ship.yml: the page ${project} must exist on itch.io and belong to the logged-in account.` };
+  }
+  if (/no such file|cannot find the (file|path)/i.test(output)) {
+    return { reason, beforeUpload: true, hint: "Check the build path in ship.yml (run `shipall doctor`)." };
+  }
+  if (/creating build on remote server/i.test(output) && /api error/i.test(output)) {
+    return { reason, beforeUpload: true };
+  }
+  return { reason, beforeUpload: false };
+}
+
+async function pushTo(
+  ctx: Ctx,
+  project: string,
+): Promise<{ ok: boolean; failed?: string; failure?: ButlerFailure; done: string[] }> {
   const done: string[] = [];
   for (const [platform, channel] of channels(ctx)) {
     const r = await run(
@@ -33,10 +66,23 @@ async function pushTo(ctx: Ctx, project: string): Promise<{ ok: boolean; failed?
       ["push", ctx.buildDir(platform), `${project}:${channel}`, "--userversion", ctx.version, "--if-changed"],
       ctx.log,
     );
-    if (r.code !== 0) return { ok: false, failed: channel, done };
+    if (r.code !== 0) return { ok: false, failed: channel, failure: explainButlerError(r.stdout + "\n" + r.stderr, project), done };
     done.push(channel);
   }
   return { ok: true, done };
+}
+
+function failed(project: string, r: { failed?: string; failure?: ButlerFailure; done: string[] }): Outcome {
+  const f = r.failure!;
+  const pushed = r.done.length ? ` Already pushed: ${r.done.join(", ")}.` : "";
+  return {
+    store: "itch",
+    ok: false,
+    unknown: !f.beforeUpload,
+    summary: `butler failed on channel ${r.failed}: ${f.reason}.${pushed}` +
+      (f.beforeUpload ? " Nothing was uploaded for this channel." : ` Check with \`butler status ${project}\` before retrying.`),
+    next: f.hint,
+  };
 }
 
 export const itch: Store = {
@@ -82,7 +128,7 @@ export const itch: Store = {
     }
     return r.ok
       ? { store: "itch", ok: true, summary: `Pushed ${r.done.join(", ")} to ${project}.`, next: webHint(ctx, project, r.done) }
-      : { store: "itch", ok: false, unknown: true, summary: `butler failed on channel ${r.failed}. Check with \`butler status ${project}\` before retrying.` };
+      : failed(project, r);
   },
 
   async promote(ctx) {
@@ -100,7 +146,7 @@ export const itch: Store = {
           summary: `Released ${r.done.join(", ")} on ${project}.`,
           next: [webHint(ctx, project, r.done), "If the page is still a draft, publish it on itch.io."].filter(Boolean).join(" "),
         }
-      : { store: "itch", ok: false, unknown: true, summary: `butler failed on channel ${r.failed}. Check with \`butler status ${project}\` before retrying.` };
+      : failed(project, r);
   },
 
   async status(ctx) {

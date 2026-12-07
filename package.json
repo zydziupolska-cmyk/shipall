@@ -1,6 +1,6 @@
 {
   "name": "shipall",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Ship one game build to Steam, itch.io and Xbox: plan, push to test branches, promote. CLI, GitHub Action and MCP server.",
   "mcpName": "io.github.zydziupolska-cmyk/shipall",
   "author": "Krystian Żydanowicz (https://dynomic.pro)",
