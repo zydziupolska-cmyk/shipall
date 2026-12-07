@@ -432,3 +432,12 @@ test("itch: an unverified email is explained, and it's not an unknown outcome", 
   assert.match(o.summary, /Nothing was uploaded/);
   assert.match(o.next, /Settings → Email addresses/);
 });
+
+test("itch: setup hints show on the first release to a page only", async () => {
+  const dir = webProject();
+  const first = await shipall(dir, ["promote", "--yes", "--json"]);
+  assert.match(JSON.parse(first.stdout)[0].next, /Kind of project" to HTML/);
+  const second = await shipall(dir, ["promote", "--yes", "--json", "--release", "1.0.1"]);
+  assert.equal(second.code, 0, second.stderr);
+  assert.equal(JSON.parse(second.stdout)[0].next, undefined);
+});

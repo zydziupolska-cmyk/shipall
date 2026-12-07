@@ -6,7 +6,7 @@ import { doctor, execute, exitCode, makeCtx, plan, resolveVersion, selectStores,
 import type { Logger } from "./exec.js";
 import type { Outcome, PlannedStep, Stage } from "./types.js";
 
-export const VERSION = "0.2.1";
+export const VERSION = "0.2.2";
 
 const HELP = `shipall ${VERSION}: ship one game build to Steam, itch.io and Xbox.
 

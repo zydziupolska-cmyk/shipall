@@ -18,10 +18,24 @@ function target(ctx: Ctx, stage: Stage): string | undefined {
   return stage === "push" ? cfg(ctx).test_project : cfg(ctx).project;
 }
 
-/** itch.io can't mark a channel as playable in the browser from butler: it's set once on the game's page. */
-function webHint(ctx: Ctx, project: string, done: string[]): string | undefined {
+/** Channels shipall has already pushed to [project], in any release. */
+function pushedBefore(ctx: Ctx, project: string): Set<string> {
+  const seen = new Set<string>();
+  for (const rel of Object.values(readState(ctx.root).releases)) {
+    for (const p of [rel.itch?.test, rel.itch?.release]) {
+      if (p?.project === project) p.channels.forEach((c) => seen.add(c));
+    }
+  }
+  return seen;
+}
+
+/**
+ * itch.io can't mark a channel as playable in the browser from butler: it's set
+ * once on the game's page. So the hint only shows on the first push of the web channel.
+ */
+function webHint(ctx: Ctx, project: string, done: string[], before: Set<string>): string | undefined {
   const web = channels(ctx).find(([p]) => p === "web")?.[1];
-  if (!web || !done.includes(web)) return undefined;
+  if (!web || !done.includes(web) || before.has(web)) return undefined;
   return `First upload of the web build only: on itch.io open ${project} → Edit game, set "Kind of project" to HTML, tick "This file will be played in the browser" for the ${web} upload, set the embed size (e.g. 450×800 for a portrait game) and save.`;
 }
 
@@ -120,6 +134,7 @@ export const itch: Store = {
   async push(ctx) {
     const project = cfg(ctx).test_project;
     if (!project) return { store: "itch", ok: true, summary: "Skipped: no test_project; the build goes to itch on promote." };
+    const before = pushedBefore(ctx, project);
     const r = await pushTo(ctx, project);
     if (r.done.length) {
       updateRelease(ctx.root, ctx.version, (rel) => {
@@ -127,12 +142,13 @@ export const itch: Store = {
       });
     }
     return r.ok
-      ? { store: "itch", ok: true, summary: `Pushed ${r.done.join(", ")} to ${project}.`, next: webHint(ctx, project, r.done) }
+      ? { store: "itch", ok: true, summary: `Pushed ${r.done.join(", ")} to ${project}.`, next: webHint(ctx, project, r.done, before) }
       : failed(project, r);
   },
 
   async promote(ctx) {
     const project = cfg(ctx).project;
+    const before = pushedBefore(ctx, project);
     const r = await pushTo(ctx, project);
     if (r.done.length) {
       updateRelease(ctx.root, ctx.version, (rel) => {
@@ -144,7 +160,10 @@ export const itch: Store = {
           store: "itch",
           ok: true,
           summary: `Released ${r.done.join(", ")} on ${project}.`,
-          next: [webHint(ctx, project, r.done), "If the page is still a draft, publish it on itch.io."].filter(Boolean).join(" "),
+          // Only on the first release to this page: later releases go to a page that's already set up.
+          next: before.size
+            ? undefined
+            : [webHint(ctx, project, r.done, before), "If the page is still a draft, publish it on itch.io."].filter(Boolean).join(" "),
         }
       : failed(project, r);
   },
