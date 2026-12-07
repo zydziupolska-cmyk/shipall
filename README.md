@@ -158,6 +158,10 @@ Run it from the folder that has `ship.yml`. Every tool is listed in every mode. 
 
 For deeper Xbox work, such as Partner Center, XBOX services or PlayFab, pair it with [xbox-cli-mcp](https://github.com/zydziupolska-cmyk/xbox-cli-mcp).
 
+## Used in the wild
+
+[Phase: Neon Color Switch](https://dynomic.itch.io/phase), a Flutter game, ships to itch.io with shipall. The story of the port and the first release: [I ported my Flutter Android game to the browser and shipped it with one command](https://medium.com/@dynomic/i-ported-my-flutter-android-game-to-the-browser-and-shipped-it-with-one-command-35220ebbc989).
+
 ## Roadmap
 
 Epic Games Store (BuildPatchTool) and GOG (Pipeline Builder) are next. Open an issue for the store you need.
