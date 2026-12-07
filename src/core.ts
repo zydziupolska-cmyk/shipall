@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { type LoadedConfig, UserError } from "./config.js";
 import type { Logger } from "./exec.js";
 import { itch } from "./stores/itch.js";
@@ -53,8 +53,13 @@ function buildProblems(ctx: Ctx, store: StoreName): string[] {
   for (const p of platformsFor(ctx, store)) {
     const dir = ctx.buildDir(p);
     if (!existsSync(dir)) problems.push(`The ${p} build folder ${dir} doesn't exist.`);
-    else if (!statSync(dir).isDirectory()) problems.push(`The ${p} build path ${dir} isn't a folder.`);
-    else if (readdirSync(dir).length === 0) problems.push(`The ${p} build folder ${dir} is empty.`);
+    else if (!statSync(dir).isDirectory()) {
+      // An Android build can be a single .apk file; every other build is a folder.
+      if (!(p === "android" && /\.apk$/i.test(dir))) problems.push(`The ${p} build path ${dir} isn't a folder.`);
+    } else if (readdirSync(dir).length === 0) problems.push(`The ${p} build folder ${dir} is empty.`);
+    if (p === "web" && existsSync(dir) && statSync(dir).isDirectory() && !existsSync(join(dir, "index.html"))) {
+      problems.push(`The web build folder ${dir} has no index.html: itch.io starts the game from it.`);
+    }
   }
   const pkg = store === "xbox" ? ctx.config.stores.xbox!.package : undefined;
   if (pkg) {

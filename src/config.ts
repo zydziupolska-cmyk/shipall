@@ -3,12 +3,19 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 
-const PLATFORMS = ["windows", "linux", "macos"] as const;
+/** Every build a project can have. web and android are itch.io-only. */
+const PLATFORMS = ["windows", "linux", "macos", "web", "android"] as const;
 export type Platform = (typeof PLATFORMS)[number];
+/** Builds Steam depots can carry. */
+const DESKTOP = ["windows", "linux", "macos"] as const;
 
 const steamSchema = z.object({
   app_id: z.coerce.number().int().positive(),
-  depots: z.partialRecord(z.enum(PLATFORMS), z.coerce.number().int().positive()),
+  depots: z
+    .partialRecord(z.enum(PLATFORMS), z.coerce.number().int().positive())
+    .refine((d) => Object.keys(d).every((p) => (DESKTOP as readonly string[]).includes(p)), {
+      message: "Steam depots take windows, linux or macos builds; web and android builds go to itch.io.",
+    }),
   beta_branch: z
     .string()
     .min(1)
@@ -110,6 +117,8 @@ game: My Game
 version: 1.0.0            # or pass --release 1.0.0
 
 builds:                   # folders with your exported builds, relative to this file
+                          # (windows, linux, macos; web and android go to itch.io only;
+                          #  android can also be a single .apk file)
   windows: builds/windows
   linux: builds/linux
   # macos: builds/macos

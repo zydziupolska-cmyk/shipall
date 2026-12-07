@@ -375,3 +375,48 @@ test("MCP init writes ship.yml in an empty folder", async () => {
   assert.ok(existsSync(join(dir, "ship.yml")));
   await c.close();
 });
+
+const WEB = `
+game: Phase
+version: 1.0.0
+builds:
+  web: build/web
+  android: build/phase.apk
+stores:
+  itch:
+    project: dev/phase
+`;
+
+function webProject({ index = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "shipall-"));
+  writeFileSync(join(dir, "ship.yml"), WEB);
+  mkdirSync(join(dir, "build", "web"), { recursive: true });
+  writeFileSync(join(dir, "build", "web", index ? "index.html" : "main.dart.js"), "x");
+  writeFileSync(join(dir, "build", "phase.apk"), "apk");
+  return dir;
+}
+
+test("itch: web folder and an .apk file go to web and android channels", async () => {
+  const dir = webProject();
+  const r = await shipall(dir, ["promote", "--yes", "--json"]);
+  assert.equal(r.code, 0, r.stderr);
+  const pushes = r.calls.filter((c) => c.tool === "butler" && c.argv[0] === "push").map((c) => c.argv[2]);
+  assert.deepEqual(pushes, ["dev/phase:web", "dev/phase:android"]);
+  assert.ok(r.calls.find((c) => c.argv[2] === "dev/phase:android").argv[1].endsWith("phase.apk"));
+  const [o] = JSON.parse(r.stdout);
+  assert.match(o.next, /Kind of project" to HTML/);
+});
+
+test("itch: a web build needs index.html", async () => {
+  const dir = webProject({ index: false });
+  const r = await shipall(dir, ["plan", "promote", "--json"]);
+  assert.equal(r.code, 1);
+  assert.match(JSON.stringify(JSON.parse(r.stdout)), /no index\.html/);
+});
+
+test("steam depots refuse web and android builds", async () => {
+  const dir = project(FULL().replace("      linux: 1002", "      web: 1002"));
+  const r = await shipall(dir, ["plan"]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /Steam depots take windows, linux or macos/);
+});

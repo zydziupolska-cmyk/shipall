@@ -79,6 +79,21 @@ stores:
       audience_ids: ["1152921504606846976"]
 ```
 
+### Browser and Android builds on itch.io
+
+itch.io also hosts games played in the browser and Android apps. Add them as builds and shipall pushes each one to its own itch.io channel. Steam and Xbox ignore them.
+
+```yaml
+builds:
+  web: build/web            # an HTML5 export; needs index.html
+  android: build/game.apk   # a folder or a single .apk file
+stores:
+  itch:
+    project: you/my-game
+```
+
+itch.io can't mark an upload as playable in the browser from the command line. After the first push of a web build, shipall reminds you to open **Edit game** once, set **Kind of project** to **HTML**, tick **This file will be played in the browser**, and set the embed size.
+
 ### Credentials (environment variables)
 
 | Variable | Used for |

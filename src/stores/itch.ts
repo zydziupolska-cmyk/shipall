@@ -18,6 +18,13 @@ function target(ctx: Ctx, stage: Stage): string | undefined {
   return stage === "push" ? cfg(ctx).test_project : cfg(ctx).project;
 }
 
+/** itch.io can't mark a channel as playable in the browser from butler: it's set once on the game's page. */
+function webHint(ctx: Ctx, project: string, done: string[]): string | undefined {
+  const web = channels(ctx).find(([p]) => p === "web")?.[1];
+  if (!web || !done.includes(web)) return undefined;
+  return `First upload of the web build only: on itch.io open ${project} → Edit game, set "Kind of project" to HTML, tick "This file will be played in the browser" for the ${web} upload, set the embed size (e.g. 450×800 for a portrait game) and save.`;
+}
+
 async function pushTo(ctx: Ctx, project: string): Promise<{ ok: boolean; failed?: string; done: string[] }> {
   const done: string[] = [];
   for (const [platform, channel] of channels(ctx)) {
@@ -74,7 +81,7 @@ export const itch: Store = {
       });
     }
     return r.ok
-      ? { store: "itch", ok: true, summary: `Pushed ${r.done.join(", ")} to ${project}.` }
+      ? { store: "itch", ok: true, summary: `Pushed ${r.done.join(", ")} to ${project}.`, next: webHint(ctx, project, r.done) }
       : { store: "itch", ok: false, unknown: true, summary: `butler failed on channel ${r.failed}. Check with \`butler status ${project}\` before retrying.` };
   },
 
@@ -87,7 +94,12 @@ export const itch: Store = {
       });
     }
     return r.ok
-      ? { store: "itch", ok: true, summary: `Released ${r.done.join(", ")} on ${project}.`, next: "If the page is still a draft, publish it on itch.io." }
+      ? {
+          store: "itch",
+          ok: true,
+          summary: `Released ${r.done.join(", ")} on ${project}.`,
+          next: [webHint(ctx, project, r.done), "If the page is still a draft, publish it on itch.io."].filter(Boolean).join(" "),
+        }
       : { store: "itch", ok: false, unknown: true, summary: `butler failed on channel ${r.failed}. Check with \`butler status ${project}\` before retrying.` };
   },
 

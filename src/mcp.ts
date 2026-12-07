@@ -10,7 +10,7 @@ import type { Stage } from "./types.js";
 
 export type Mode = "read-only" | "push" | "release";
 
-const VERSION = "0.1.1";
+const VERSION = "0.2.0";
 
 function bufferLogger(): { log: Logger; lines: string[] } {
   const lines: string[] = [];
