@@ -1,5 +1,6 @@
 # shipall
 [![Glama MCP server](https://glama.ai/mcp/servers/zydziupolska-cmyk/shipall/badges/score.svg)](https://glama.ai/mcp/servers/zydziupolska-cmyk/shipall)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/zydziupolska-cmyk/shipall)
 **One game build, every store.** `shipall` uploads the same release to **Steam**, **itch.io** and **Xbox** from one config file. It runs from your terminal, from CI, or through an AI agent over MCP.
 
 ```text
