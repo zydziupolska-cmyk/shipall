@@ -19,7 +19,7 @@ Upload this build to the test targets? [y/N] y
 
 It works with any engine (Unity, Unreal, Godot, your own): you point it at the folders your build exports.
 
-> Early release (0.1). The store adapters follow each store's official documentation and are tested against fakes of `steamcmd`, `butler`, `makepkg`, the `xbox` CLI and the Google Play Developer API. The itch.io adapter ships a real game ([Phase](https://dynomic.itch.io/phase)). Reports from your first real upload to the other stores are very welcome. Not affiliated with Valve, itch.io, Microsoft or Google.
+> Early release (0.1). The store adapters follow each store's official documentation and are tested against fakes of `steamcmd`, `butler`, `makepkg`, the `xbox` CLI and the Google Play Developer API. The itch.io and Google Play adapters ship a real game ([Phase](https://dynomic.itch.io/phase)). Reports from your first real upload to Steam and Xbox are very welcome. Not affiliated with Valve, itch.io, Microsoft or Google.
 
 ## How a release flows
 
@@ -186,7 +186,7 @@ For deeper Xbox work, such as Partner Center, XBOX services or PlayFab, pair it 
 
 ## Used in the wild
 
-[Phase: Neon Color Switch](https://dynomic.itch.io/phase), a Flutter game, ships to itch.io with shipall. The story of the port and the first release: [I ported my Flutter Android game to the browser and shipped it with one command](https://medium.com/@dynomic/i-ported-my-flutter-android-game-to-the-browser-and-shipped-it-with-one-command-35220ebbc989).
+[Phase: Neon Color Switch](https://dynomic.itch.io/phase), a Flutter game, ships to itch.io and [Google Play](https://play.google.com/store/apps/details?id=com.dynomic.phase) with shipall. The story of the port and the first release: [I ported my Flutter Android game to the browser and shipped it with one command](https://medium.com/@dynomic/i-ported-my-flutter-android-game-to-the-browser-and-shipped-it-with-one-command-35220ebbc989).
 
 ## Roadmap
 
