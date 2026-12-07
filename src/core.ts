@@ -3,11 +3,12 @@ import { isAbsolute, join, resolve } from "node:path";
 import { type LoadedConfig, UserError } from "./config.js";
 import type { Logger } from "./exec.js";
 import { itch } from "./stores/itch.js";
+import { bundlePath, play } from "./stores/play.js";
 import { steam } from "./stores/steam.js";
 import { xbox } from "./stores/xbox.js";
 import type { Check, Ctx, Outcome, PlannedStep, Stage, Store, StoreName } from "./types.js";
 
-export const ALL_STORES: Record<StoreName, Store> = { steam, itch, xbox };
+export const ALL_STORES: Record<StoreName, Store> = { steam, itch, xbox, play };
 
 export function resolveVersion(loaded: LoadedConfig, flag?: string): string {
   const v = flag || process.env.SHIPALL_VERSION || loaded.config.version;
@@ -45,7 +46,8 @@ function platformsFor(ctx: Ctx, store: StoreName): string[] {
   const s = ctx.config.stores;
   if (store === "steam") return Object.keys(s.steam!.depots);
   if (store === "itch") return s.itch!.channels ? Object.keys(s.itch!.channels) : Object.keys(ctx.config.builds);
-  return s.xbox!.build ? [s.xbox!.build] : [];
+  if (store === "xbox") return s.xbox!.build ? [s.xbox!.build] : [];
+  return [];
 }
 
 function buildProblems(ctx: Ctx, store: StoreName): string[] {
@@ -65,6 +67,11 @@ function buildProblems(ctx: Ctx, store: StoreName): string[] {
   if (pkg) {
     const path = isAbsolute(pkg) ? pkg : resolve(ctx.root, pkg);
     if (!existsSync(path)) problems.push(`The Xbox package ${path} doesn't exist.`);
+  }
+  if (store === "play") {
+    const aab = bundlePath(ctx);
+    if (!existsSync(aab)) problems.push(`The Android App Bundle ${aab} doesn't exist. Build it first (flutter build appbundle, or Build → Generate Signed Bundle).`);
+    else if (!statSync(aab).isFile()) problems.push(`${aab} isn't a file.`);
   }
   return problems;
 }
@@ -107,7 +114,7 @@ export async function doctor(ctx: Ctx, stores: Store[]): Promise<Record<string, 
   for (const s of stores) {
     const checks = await s.doctor(ctx);
     const problems = buildProblems(ctx, s.name);
-    out[s.name] = [...checks, ...(problems.length ? problems.map((m) => ({ ok: false, message: m })) : [{ ok: true, message: "build folders found" }])];
+    out[s.name] = [...checks, ...(problems.length ? problems.map((m) => ({ ok: false, message: m })) : [{ ok: true, message: s.name === "play" ? "app bundle found" : "build folders found" }])];
   }
   return out;
 }

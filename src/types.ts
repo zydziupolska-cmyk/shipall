@@ -1,7 +1,7 @@
 import type { Config } from "./config.js";
 import type { Logger } from "./exec.js";
 
-export type StoreName = "steam" | "itch" | "xbox";
+export type StoreName = "steam" | "itch" | "xbox" | "play";
 export type Stage = "push" | "promote";
 
 export interface Ctx {

@@ -6,9 +6,9 @@ import { doctor, execute, exitCode, makeCtx, plan, resolveVersion, selectStores,
 import type { Logger } from "./exec.js";
 import type { Outcome, PlannedStep, Stage } from "./types.js";
 
-export const VERSION = "0.2.2";
+export const VERSION = "0.3.0";
 
-const HELP = `shipall ${VERSION}: ship one game build to Steam, itch.io and Xbox.
+const HELP = `shipall ${VERSION}: ship one game build to Steam, itch.io, Xbox and Google Play.
 
 Usage: shipall <command> [options]
 
@@ -17,8 +17,9 @@ Commands:
   doctor              Check that the store tools, logins and build folders are ready
   plan [push|promote] Show what push (default) or promote would do; changes nothing
   push                Upload to every store's test target: Steam beta branch,
-                      itch test page, Xbox playtest
-  promote             Release the pushed build: Steam default branch, itch public page
+                      itch test page, Xbox playtest, Google Play internal track
+  promote             Release the pushed build: Steam default branch, itch public page,
+                      Google Play production track
   status              Show what shipall did for the release, and what the stores report
   mcp                 Run as an MCP server on stdio (for AI agents)
 

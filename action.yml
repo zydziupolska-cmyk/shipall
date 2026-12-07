@@ -1,5 +1,5 @@
 name: shipall
-description: Ship one game build to Steam, itch.io and Xbox (plan, push to test branches, promote).
+description: Ship one game build to Steam, itch.io, Xbox and Google Play (plan, push to testers, promote).
 author: Krystian Żydanowicz
 branding:
   icon: package
@@ -22,7 +22,7 @@ inputs:
   shipall-version:
     description: npm version of shipall to run
     required: false
-    default: "0.1"
+    default: "0.3"
 runs:
   using: composite
   steps:

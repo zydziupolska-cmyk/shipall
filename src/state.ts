@@ -6,6 +6,7 @@ export interface ReleaseState {
   steam?: { buildId: string; branch: string; pushedAt: string; promotedAt?: string; promoteStatus?: string };
   itch?: { test?: { project: string; channels: string[]; pushedAt: string }; release?: { project: string; channels: string[]; pushedAt: string } };
   xbox?: { packageId?: string; uploadedAt?: string; playtestId?: string; playtestStatus?: string };
+  play?: { versionCode: number; sha256: string; track: string; pushedAt: string; releaseTrack?: string; rollout?: number; promotedAt?: string };
 }
 
 export interface State {

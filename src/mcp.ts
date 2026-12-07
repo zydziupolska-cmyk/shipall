@@ -10,7 +10,7 @@ import type { Stage } from "./types.js";
 
 export type Mode = "read-only" | "push" | "release";
 
-const VERSION = "0.2.2";
+const VERSION = "0.3.0";
 
 function bufferLogger(): { log: Logger; lines: string[] } {
   const lines: string[] = [];
@@ -27,7 +27,7 @@ const common = {
     .optional()
     .describe("Release version, e.g. \"1.2.0\". Defaults to SHIPALL_VERSION, then the version in ship.yml."),
   only: z
-    .array(z.enum(["steam", "itch", "xbox"]))
+    .array(z.enum(["steam", "itch", "xbox", "play"]))
     .optional()
     .describe("Act on these stores only. Defaults to every store configured in ship.yml."),
 };
@@ -42,7 +42,7 @@ export function createMcpServer(configFile: string, mode: Mode): McpServer {
     { name: "shipall", version: VERSION },
     {
       instructions: [
-        "shipall releases one game build to Steam, itch.io and Xbox, as described in ship.yml in the working folder.",
+        "shipall releases one game build to Steam, itch.io, Xbox and Google Play, as described in ship.yml in the working folder.",
         "Release lifecycle: shipall_init (once) → shipall_doctor → shipall_plan → shipall_push (testers) → shipall_status → shipall_promote (players).",
         "Always show the user the plan from shipall_plan and get their approval before shipall_push or shipall_promote.",
         "To roll back, run shipall_promote with an earlier release version that was pushed before.",
@@ -69,7 +69,7 @@ export function createMcpServer(configFile: string, mode: Mode): McpServer {
     {
       title: "Create ship.yml",
       description:
-        "Creates a commented sample ship.yml in the working folder, to be filled in with the game's build folders and store IDs (Steam app and depots, itch.io project, Xbox Store ID). Use it once, when the project has no ship.yml yet. Refuses to overwrite an existing file. Returns the path and the next steps.",
+        "Creates a commented sample ship.yml in the working folder, to be filled in with the game's build folders and store IDs (Steam app and depots, itch.io project, Xbox Store ID, Google Play package and .aab). Use it once, when the project has no ship.yml yet. Refuses to overwrite an existing file. Returns the path and the next steps.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async () => {
@@ -88,7 +88,7 @@ export function createMcpServer(configFile: string, mode: Mode): McpServer {
     {
       title: "Check tools, logins and builds",
       description:
-        "Checks that each configured store can be used: steamcmd, butler, makepkg and the XBOX CLI are installed, the needed logins and environment variables are set, and the build folders exist and aren't empty. Changes nothing. Run it before the first push and whenever a push fails. Returns a list of checks per store, each with ok and a message saying how to fix it.",
+        "Checks that each configured store can be used: steamcmd, butler, makepkg and the XBOX CLI are installed, the needed logins and environment variables are set (for Google Play, that the service account key can sign in), and the build folders and app bundle exist. Changes nothing. Run it before the first push and whenever a push fails. Returns a list of checks per store, each with ok and a message saying how to fix it.",
       inputSchema: common,
       annotations: READ,
     },
@@ -121,7 +121,7 @@ export function createMcpServer(configFile: string, mode: Mode): McpServer {
     {
       title: "Release status",
       description:
-        "Reports what shipall did for a release (Steam build ID and branch, itch.io channels, Xbox package and playtest) and what each store reports now: Steam build history (with STEAM_WEBAPI_KEY), itch.io channel status, Xbox packages and playtests. Changes nothing. Use it after a push to see when processing is done, and before a promote.",
+        "Reports what shipall did for a release (Steam build ID and branch, itch.io channels, Xbox package and playtest, Google Play version code and tracks) and what each store reports now: Steam build history (with STEAM_WEBAPI_KEY), itch.io channel status, Xbox packages and playtests, Google Play tracks. Changes nothing. Use it after a push to see when processing is done, and before a promote.",
       inputSchema: common,
       annotations: READ,
     },
@@ -158,13 +158,13 @@ export function createMcpServer(configFile: string, mode: Mode): McpServer {
   stageTool(
     "push",
     "Push to testers",
-    "Uploads the release to every store's test target: Steam (steamcmd, build set live on the beta branch), itch.io (butler, test page, if configured) and Xbox (makepkg upload, waits for Partner Center to process it, creates and publishes a playtest). Testers get it; players don't. Re-running continues an interrupted push without a second Xbox package or playtest. Can take up to an hour on Xbox. Returns one outcome per store; outcomeUnknown means check the store with shipall_status before retrying.",
+    "Uploads the release to every store's test target: Steam (steamcmd, build set live on the beta branch), itch.io (butler, test page, if configured) and Xbox (makepkg upload, waits for Partner Center to process it, creates and publishes a playtest) and Google Play (uploads the .aab and releases it on the test track, internal by default). Testers get it; players don't. Re-running continues an interrupted push without a second Xbox package or playtest. Can take up to an hour on Xbox. Returns one outcome per store; outcomeUnknown means check the store with shipall_status before retrying.",
     "The user can allow it by restarting the server with SHIPALL_MCP_MODE=push (or release).",
   );
   stageTool(
     "promote",
     "Release to players",
-    "Releases a pushed build to players: sets the same Steam build live on the default branch through the Steamworks Web API (Steam then asks for confirmation in the Steam Mobile app) and pushes the build to the public itch.io page. Xbox is skipped, because Xbox releases go through certification. To roll back, promote an earlier release version that was pushed before. Returns one outcome per store, with next steps the user must take.",
+    "Releases a pushed build to players: sets the same Steam build live on the default branch through the Steamworks Web API (Steam then asks for confirmation in the Steam Mobile app) pushes the build to the public itch.io page, and releases the same Google Play version code on the release track (production by default, optionally as a staged rollout; Google reviews it before players get it). Xbox is skipped, because Xbox releases go through certification. To roll back, promote an earlier release version that was pushed before. Returns one outcome per store, with next steps the user must take.",
     "The user can allow it by restarting the server with SHIPALL_MCP_MODE=release.",
   );
 

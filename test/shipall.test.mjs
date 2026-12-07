@@ -1,8 +1,9 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createVerify, generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,11 +52,89 @@ function project(yaml = FULL(), { builds = true } = {}) {
 let api;
 let apiUrl;
 let apiCalls = [];
+
+// A fake Google Play: OAuth token endpoint + the edits API, enough for push, promote and status.
+const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
+const SERVICE_ACCOUNT = JSON.stringify({ type: "service_account", client_email: "ship@proj.iam.gserviceaccount.com", private_key: privateKey });
+let playDb;
+let playFail = {}; // { draftApp, commit: 500 | "drop", token: 401, versionUsed }
+function resetPlay() {
+  playDb = { nextEdit: 1, nextCode: 41, edits: {}, tracks: {}, commits: 0, uploads: 0 };
+  playFail = {};
+}
+resetPlay();
+
+function play(req, res, raw) {
+  const json = (code, body) => {
+    res.writeHead(code, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+  const err = (code, message) => json(code, { error: { code, message } });
+  if (req.url === "/token") {
+    const p = new URLSearchParams(raw.toString());
+    const [h, c, sig] = (p.get("assertion") || "").split(".");
+    const v = createVerify("RSA-SHA256");
+    v.update(`${h}.${c}`);
+    const claims = JSON.parse(Buffer.from(c, "base64url").toString());
+    if (playFail.token || !v.verify(publicKey, Buffer.from(sig, "base64url")) || !claims.scope.includes("androidpublisher")) {
+      return json(400, { error: "invalid_grant", error_description: "Invalid JWT Signature." });
+    }
+    return json(200, { access_token: "play-token", expires_in: 3600 });
+  }
+  if (req.headers.authorization !== "Bearer play-token") return err(401, "Request is missing required authentication credential.");
+  const m = /^\/(upload\/)?androidpublisher\/v3\/applications\/([^/]+)\/edits(?:\/([^/:?]+))?(?::commit)?(?:\/(bundles|tracks)(?:\/([^?]+))?)?/.exec(req.url);
+  if (!m) return err(404, "Not found");
+  const [, upload, pkg, editId, kind, track] = m;
+  if (pkg !== "com.dev.nod") return err(404, "Package not found: " + pkg + ".");
+  if (!editId && req.method === "POST") {
+    const id = `e${playDb.nextEdit++}`;
+    playDb.edits[id] = { tracks: {} };
+    return json(200, { id, expiryTimeSeconds: "9999999999" });
+  }
+  const edit = playDb.edits[editId];
+  if (!edit) return err(404, "Edit not found");
+  if (req.method === "DELETE") {
+    delete playDb.edits[editId];
+    return json(204, {});
+  }
+  if (req.url.includes(":commit")) {
+    if (playFail.commit === "drop") return req.socket.destroy();
+    if (playFail.commit) return err(playFail.commit, "Internal error");
+    Object.assign(playDb.tracks, edit.tracks);
+    playDb.commits++;
+    delete playDb.edits[editId];
+    return json(200, { id: editId });
+  }
+  if (kind === "bundles" && upload) {
+    if (playFail.versionUsed) return err(403, "APK specifies a version code that has already been used.");
+    playDb.uploads++;
+    return json(200, { versionCode: playDb.nextCode++, sha256: "x" });
+  }
+  if (kind === "tracks" && req.method === "PUT") {
+    const body = JSON.parse(raw.toString());
+    if (playFail.draftApp && body.releases.some((r) => r.status !== "draft")) return err(400, "Only releases with status draft may be created on draft app.");
+    edit.tracks[decodeURIComponent(track)] = body;
+    return json(200, body);
+  }
+  if (kind === "tracks" && req.method === "GET") return json(200, { kind: "androidpublisher#tracksListResponse", tracks: Object.values(playDb.tracks) });
+  return err(400, "Unsupported");
+}
+
 before(async () => {
   api = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
+      const raw = Buffer.concat(chunks);
+      const body = raw.toString();
+      if (req.url === "/token" || req.url.includes("androidpublisher")) {
+        apiCalls.push({ method: req.method, url: req.url, size: raw.length, json: req.headers["content-type"] === "application/json" ? JSON.parse(body) : undefined });
+        return play(req, res, raw);
+      }
       apiCalls.push({ method: req.method, url: req.url, body: Object.fromEntries(new URLSearchParams(body)) });
       if (req.url.startsWith("/ISteamApps/SetAppBuildLive")) {
         const p = new URLSearchParams(body);
@@ -102,6 +181,9 @@ function shipall(cwd, args, env = {}) {
         SHIPALL_MAKEPKG: fake("makepkg"),
         SHIPALL_XBOX: fake("xbox"),
         SHIPALL_STEAM_API: apiUrl,
+        SHIPALL_PLAY_API: apiUrl,
+        SHIPALL_PLAY_TOKEN_URL: `${apiUrl}/token`,
+        GOOGLE_PLAY_SERVICE_ACCOUNT: SERVICE_ACCOUNT,
         SHIPALL_XBOX_POLL_SECONDS: "0.01",
         FAKE_LOG: fakeLog,
         FAKE_XBOX_DB: join(cwd, "xbox-db.json"),
@@ -440,4 +522,139 @@ test("itch: setup hints show on the first release to a page only", async () => {
   const second = await shipall(dir, ["promote", "--yes", "--json", "--release", "1.0.1"]);
   assert.equal(second.code, 0, second.stderr);
   assert.equal(JSON.parse(second.stdout)[0].next, undefined);
+});
+
+const PLAY = (extra = "") => `
+game: Nod Arena
+version: 1.2.0
+stores:
+  play:
+    package: com.dev.nod
+    bundle: build/app-release.aab
+${extra}`;
+
+function playProject(extra = "") {
+  const dir = mkdtempSync(join(tmpdir(), "shipall-"));
+  writeFileSync(join(dir, "ship.yml"), PLAY(extra));
+  mkdirSync(join(dir, "build"));
+  writeFileSync(join(dir, "build", "app-release.aab"), "PK-fake-bundle");
+  return dir;
+}
+
+test("play: push uploads the bundle and releases it on the internal track", async () => {
+  resetPlay();
+  apiCalls = [];
+  const dir = playProject();
+  const r = await shipall(dir, ["push", "--yes", "--json"]);
+  assert.equal(r.code, 0, r.stderr);
+  const [o] = JSON.parse(r.stdout);
+  assert.match(o.summary, /Version code 41 is on the 'internal' track/);
+  const upload = apiCalls.find((c) => c.url.startsWith("/upload/androidpublisher/v3/applications/com.dev.nod/edits/e1/bundles"));
+  assert.ok(upload.url.includes("uploadType=media"));
+  assert.equal(upload.size, "PK-fake-bundle".length);
+  assert.deepEqual(playDb.tracks.internal.releases[0], { name: "1.2.0", versionCodes: ["41"], status: "completed" });
+  assert.equal(playDb.commits, 1);
+  assert.equal(r.state().releases["1.2.0"].play.versionCode, 41);
+  assert.ok(!r.stderr.includes("PRIVATE KEY"), "the key is never printed");
+
+  const again = await shipall(dir, ["push", "--yes", "--json"]);
+  assert.equal(again.code, 0);
+  assert.match(JSON.parse(again.stdout)[0].summary, /already on the 'internal' track; nothing uploaded/);
+  assert.equal(playDb.uploads, 1);
+});
+
+test("play: promote releases the same version code, as a staged rollout with notes", async () => {
+  resetPlay();
+  const dir = playProject(`    rollout: 0.2
+    release_notes: { en-US: "Faster menus in {version}." }`);
+  await shipall(dir, ["push", "--yes"]);
+  const plan = await shipall(dir, ["plan", "promote", "--json"]);
+  assert.match(JSON.parse(plan.stdout)[0].action, /version code 41 on the 'production' track to 20% of users/);
+  const r = await shipall(dir, ["promote", "--yes", "--json"]);
+  assert.equal(r.code, 0, r.stderr);
+  const rel = playDb.tracks.production.releases[0];
+  assert.deepEqual(rel.versionCodes, ["41"]);
+  assert.equal(rel.status, "inProgress");
+  assert.equal(rel.userFraction, 0.2);
+  assert.deepEqual(rel.releaseNotes, [{ language: "en-US", text: "Faster menus in 1.2.0." }]);
+  assert.equal(playDb.uploads, 1, "promote doesn't upload again");
+  assert.match(JSON.parse(r.stdout)[0].next, /reviews the release/);
+});
+
+test("play: a draft app is explained, and nothing is committed", async () => {
+  resetPlay();
+  playFail.draftApp = true;
+  const dir = playProject();
+  const r = await shipall(dir, ["push", "--yes", "--json"]);
+  assert.equal(r.code, 1, "refused before commit: not an unknown outcome");
+  const [o] = JSON.parse(r.stdout);
+  assert.match(o.summary, /Nothing changed on Google Play/);
+  assert.match(o.next, /draft: true/);
+  assert.equal(playDb.commits, 0);
+  assert.deepEqual(Object.keys(playDb.edits), [], "the edit was discarded");
+
+  const fixed = playProject("    draft: true");
+  const ok = await shipall(fixed, ["push", "--yes", "--json"]);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(playDb.tracks.internal.releases[0].status, "draft");
+  assert.match(JSON.parse(ok.stdout)[0].next, /start the rollout/);
+});
+
+test("play: a reused version code and an unknown package say what to do", async () => {
+  resetPlay();
+  playFail.versionUsed = true;
+  const dir = playProject();
+  const r = await shipall(dir, ["push", "--yes", "--json"]);
+  assert.match(JSON.parse(r.stdout)[0].next, /pubspec\.yaml/);
+  resetPlay();
+  const other = playProject();
+  writeFileSync(join(other, "ship.yml"), PLAY().replace("com.dev.nod", "com.dev.other"));
+  const r2 = await shipall(other, ["push", "--yes", "--json"]);
+  assert.match(JSON.parse(r2.stdout)[0].next, /first build has to be uploaded there by hand/);
+});
+
+test("play: a commit without an answer is an unknown outcome", async () => {
+  resetPlay();
+  playFail.commit = "drop";
+  const dir = playProject();
+  const r = await shipall(dir, ["push", "--yes", "--json"]);
+  assert.equal(r.code, 3);
+  assert.match(JSON.parse(r.stdout)[0].summary, /Check Play Console before retrying/);
+});
+
+test("play: config, doctor and status", async () => {
+  resetPlay();
+  const bad = playProject();
+  writeFileSync(join(bad, "ship.yml"), PLAY().replace("app-release.aab", "app-release.apk"));
+  const r = await shipall(bad, ["plan"]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /Android App Bundle/);
+
+  const dir = playProject();
+  const d = await shipall(dir, ["doctor", "--json"]);
+  assert.equal(d.code, 0, d.stderr);
+  assert.ok(JSON.parse(d.stdout).play.some((c) => /can sign in/.test(c.message)));
+  const noKey = await shipall(dir, ["doctor"], { GOOGLE_PLAY_SERVICE_ACCOUNT: "" });
+  assert.equal(noKey.code, 1);
+  assert.match(noKey.stderr, /GOOGLE_PLAY_SERVICE_ACCOUNT isn't set/);
+  playFail.token = true;
+  const revoked = await shipall(dir, ["doctor"]);
+  assert.match(revoked.stderr, /service account key/);
+  playFail.token = false;
+
+  const keyFile = join(dir, "key.json");
+  writeFileSync(keyFile, SERVICE_ACCOUNT);
+  await shipall(dir, ["push", "--yes"], { GOOGLE_PLAY_SERVICE_ACCOUNT: "key.json" });
+  const s = await shipall(dir, ["status", "--json"]);
+  const st = JSON.parse(s.stdout).play;
+  assert.equal(st.release.versionCode, 41);
+  assert.equal(st.tracks[0].track, "internal");
+
+  rmMissing: {
+    const gone = playProject();
+    rmSync(join(gone, "build", "app-release.aab"));
+    const p = await shipall(gone, ["plan", "--json"]);
+    assert.equal(p.code, 1);
+    assert.match(p.stdout, /flutter build appbundle/);
+  }
 });

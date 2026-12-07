@@ -3,7 +3,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 
-/** Every build a project can have. web and android are itch.io-only. */
+/** Every build a project can have. web and android are itch.io-only (Google Play takes an .aab: stores.play.bundle). */
 const PLATFORMS = ["windows", "linux", "macos", "web", "android"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 /** Builds Steam depots can carry. */
@@ -58,19 +58,34 @@ const xboxSchema = z
     message: "xbox.build must be the windows build: makepkg packages loose files only for PC.",
   });
 
+const playSchema = z.object({
+  package: z.string().regex(/^[A-Za-z][\w]*(\.[A-Za-z][\w]*)+$/, "Use the app's package name, e.g. com.studio.game"),
+  bundle: z
+    .string()
+    .min(1)
+    .refine((b) => /\.aab$/i.test(b), { message: "Google Play takes an Android App Bundle: point bundle at the .aab file." }),
+  track: z.string().min(1).default("internal"),
+  release_track: z.string().min(1).default("production"),
+  rollout: z.number().gt(0).max(1).default(1),
+  draft: z.boolean().default(false),
+  release_notes: z.record(z.string(), z.string().max(500)).optional(),
+  credentials_env: z.string().default("GOOGLE_PLAY_SERVICE_ACCOUNT"),
+});
+
 export const configSchema = z.object({
   game: z.string().min(1),
   version: z.string().optional(),
-  builds: z.partialRecord(z.enum(PLATFORMS), z.string().min(1)),
+  builds: z.partialRecord(z.enum(PLATFORMS), z.string().min(1)).default({}),
   stores: z
-    .object({ steam: steamSchema.optional(), itch: itchSchema.optional(), xbox: xboxSchema.optional() })
-    .refine((s) => s.steam || s.itch || s.xbox, { message: "Configure at least one store." }),
+    .object({ steam: steamSchema.optional(), itch: itchSchema.optional(), xbox: xboxSchema.optional(), play: playSchema.optional() })
+    .refine((s) => s.steam || s.itch || s.xbox || s.play, { message: "Configure at least one store." }),
 });
 
 export type Config = z.infer<typeof configSchema>;
 export type SteamConfig = z.infer<typeof steamSchema>;
 export type ItchConfig = z.infer<typeof itchSchema>;
 export type XboxConfig = z.infer<typeof xboxSchema>;
+export type PlayConfig = z.infer<typeof playSchema>;
 
 export interface LoadedConfig {
   config: Config;
@@ -147,4 +162,14 @@ stores:
   #     duration: 2w
   #     audience_ids: []
   #   # Needs makepkg (Xbox GDK) and the XBOX CLI, signed in with \`xbox auth login\`.
+
+  # play:                   # Google Play
+  #   package: com.you.mygame
+  #   bundle: build/app/outputs/bundle/release/app-release.aab
+  #   track: internal       # \`push\` releases here; \`promote\` moves the same version code to release_track
+  #   release_track: production
+  #   rollout: 1            # e.g. 0.2 for a staged rollout to 20% of users
+  #   # draft: true         # while the app has never been published
+  #   # release_notes: { en-US: "Bug fixes in {version}." }
+  #   # Credentials: GOOGLE_PLAY_SERVICE_ACCOUNT (the service account's JSON key, or its path)
 `;
