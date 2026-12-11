@@ -1,4 +1,4 @@
-name: shipall
+name: shipall - ship a game to every store
 description: Ship one game build to Steam, itch.io, Xbox and Google Play (plan, push to testers, promote).
 author: Krystian Żydanowicz
 branding:
