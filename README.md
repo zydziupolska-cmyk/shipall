@@ -19,7 +19,7 @@ Upload this build to the test targets? [y/N] y
 
 It works with any engine (Unity, Unreal, Godot, your own): you point it at the folders your build exports.
 
-> Early release (0.1). The store adapters follow each store's official documentation and are tested against fakes of `steamcmd`, `butler`, `makepkg`, the `xbox` CLI and the Google Play Developer API. The itch.io and Google Play adapters ship a real game ([Phase](https://dynomic.itch.io/phase)). Reports from your first real upload to Steam and Xbox are very welcome. Not affiliated with Valve, itch.io, Microsoft or Google.
+> Early release (0.3). The store adapters follow each store's official documentation and are tested against fakes of `steamcmd`, `butler`, `makepkg`, the `xbox` CLI and the Google Play Developer API. The itch.io and Google Play adapters ship a real game ([Phase](https://dynomic.itch.io/phase)). Reports from your first real upload to Steam and Xbox are very welcome. Not affiliated with Valve, itch.io, Microsoft or Google.
 
 ## How a release flows
 
